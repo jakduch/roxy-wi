@@ -81,3 +81,20 @@ def bind(profile_id, **key):
 def unbind(profile_id, **key):
     return bool(ConnectionProfileUse.delete().where(
         (ConnectionProfileUse.profile_id == profile_id) & _reference(**key)).execute())
+
+
+
+def binding(group_id, consumer, consumer_id, *, lock=False):
+    query = ConnectionProfileUse.select().where(_reference(group_id, consumer, str(consumer_id)))
+    return (_locked(query) if lock else query).first()
+
+
+def bindings(group_id):
+    return ConnectionProfileUse.select().where(
+        (ConnectionProfileUse.group_id == group_id) & ConnectionProfileUse.pinned_revision.is_null(False))
+
+
+def pin(group_id, consumer, consumer_id, revision):
+    if ConnectionProfileUse.update(pinned_revision=revision).where(
+            _reference(group_id, consumer, str(consumer_id))).execute() != 1:
+        raise RuntimeError('Missing connection reference')
