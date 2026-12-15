@@ -143,19 +143,35 @@ def delete(profile_id, *, group_id, role, actor_id, revision):
     logger.info('Connection profile deleted', user_id=actor_id, group_id=profile.group_id, profile_id=profile.id)
 
 
+def _consumer_key(group_id, consumer, consumer_id):
+    if (type(group_id) is not int or group_id < 1 or not isinstance(consumer, str)
+            or not re.fullmatch(r'[a-z][a-z0-9_-]{0,63}', consumer)
+            or type(consumer_id) not in (str, int) or not 1 <= len(str(consumer_id)) <= 128):
+        raise RoxywiValidationError('Invalid connection profile reference')
+    return dict(group_id=group_id, consumer=consumer, consumer_id=str(consumer_id))
+
+
 def bind_use(profile_id, group_id, *, consumer, consumer_id):
     """Consumers register their reference in the transaction creating that use."""
-    if (int(group_id) < 1 or not re.fullmatch(r'[a-z][a-z0-9_-]{0,63}', consumer)
-            or not 1 <= len(str(consumer_id)) <= 128):
-        raise RoxywiValidationError('Invalid connection profile reference')
+    key = _consumer_key(group_id, consumer, consumer_id)
     with _write(profile_id, group_id):
         connection = resolve(profile_id, group_id)
-        existing = ConnectionProfileUse.get_or_none(
-            group_id=group_id, consumer=consumer, consumer_id=str(consumer_id))
+        existing = ConnectionProfileUse.get_or_none(**key)
         if existing:
             existing.profile_id = profile_id
             existing.save()
         else:
-            ConnectionProfileUse.create(profile_id=profile_id, group_id=group_id,
-                                        consumer=consumer, consumer_id=str(consumer_id))
+            ConnectionProfileUse.create(profile_id=profile_id, **key)
         return connection
+
+
+def unbind_use(profile_id, group_id, *, consumer, consumer_id):
+    """Release only the expected binding, even after disablement or a retry."""
+    key = _consumer_key(group_id, consumer, consumer_id)
+    # A conditional DELETE joins the caller's transaction. No resolve() here:
+    # the target may already be disabled, deleted or replaced on a retry.
+    return bool(ConnectionProfileUse.delete().where(
+        (ConnectionProfileUse.profile_id == profile_id) &
+        (ConnectionProfileUse.group_id == key['group_id']) &
+        (ConnectionProfileUse.consumer == key['consumer']) &
+        (ConnectionProfileUse.consumer_id == key['consumer_id'])).execute())
