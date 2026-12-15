@@ -65,6 +65,10 @@ deletion, checks visibility/enabled state and returns the selected revision.
 Use the consuming group even for a shared profile. The combination of group,
 consumer and consumer ID identifies one reference. Rebinding only moves that
 reference. Release references before retiring their group.
+Call `unbind_use(profile_id, group_id, consumer=..., consumer_id=...)` inside
+the transaction removing the consumer. It returns true when the expected
+reference was removed and false on a retry or after a rebind. It also works
+on disabled profiles. A rollback restores the reference.
 Do not grant callers a public endpoint that simply exposes `resolve()`.
 
 An integration must choose explicitly how queued work uses revisions. Updating
