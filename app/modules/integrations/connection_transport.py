@@ -45,11 +45,12 @@ def destination_addresses(host, port):
     return addresses
 
 
-def open_socket(settings, credentials):
+def open_socket(settings, credentials, *, addresses=None):
     # Resolve once and connect to that exact address; the TLS name stays the
     # configured host. Check all answers before sending any credentials.
     deadline = monotonic() + settings['timeout']
-    addresses = destination_addresses(settings['host'], settings['port'])
+    if addresses is None:
+        addresses = destination_addresses(settings['host'], settings['port'])
     last_error = None
     for family, address in addresses:
         remaining = deadline - monotonic()
@@ -74,8 +75,8 @@ def open_socket(settings, credentials):
 
 
 @contextmanager
-def bounded_stream(settings, credentials, deadline):
-    stream = open_socket(settings, credentials)
+def bounded_stream(settings, credentials, deadline, *, addresses=None):
+    stream = open_socket(settings, credentials, addresses=addresses)
     remaining = deadline-monotonic()
     if remaining <= 0:
         stream.close()
