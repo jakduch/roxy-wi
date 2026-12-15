@@ -9,9 +9,7 @@ from app.modules.common.time import utc_now
 from app.modules.integrations.connection_options import (
     SECRET_FIELDS, ResolvedConnection, parse_input, merge_credentials, require_credentials_for_identity_change,
 )
-from app.modules.db.db_model import (
-    ConnectionProfile, ConnectionProfileRevision, ConnectionProfileUse, Groups,
-)
+from app.modules.db import connection_profiles as store
 from app.modules.operations.queue import serialize_operation_payload, deserialize_operation_payload
 from app.modules.roxywi import logger
 from app.modules.roxywi.exception import (
@@ -19,12 +17,8 @@ from app.modules.roxywi.exception import (
 )
 
 
-def _visible(group_id):
-    return (ConnectionProfile.group_id == int(group_id)) | (ConnectionProfile.group_id == 0)
-
-
-def get(profile_id, group_id):
-    profile = ConnectionProfile.get_or_none((ConnectionProfile.id == profile_id) & _visible(group_id))
+def get(profile_id, group_id, *, lock=False):
+    profile = store.find(profile_id, group_id, lock=lock)
     if profile is None:
         raise RoxywiResourceNotFound('Connection profile not found in this group')
     return profile
@@ -39,7 +33,7 @@ def public(profile):
 
 
 def list_profiles(group_id):
-    return [public(p) for p in ConnectionProfile.select().where(_visible(group_id)).order_by(ConnectionProfile.name)]
+    return [public(p) for p in store.list_visible(group_id)]
 
 
 def _may_manage(profile_group, active_group, role):
@@ -51,35 +45,21 @@ def _may_manage(profile_group, active_group, role):
 
 @contextmanager
 def _write(profile_id=None, group_id=None, scope_group_id=None):
-    database = ConnectionProfile._meta.database
+    database = store.database()
     with database.atomic(*(('IMMEDIATE',) if isinstance(database, SqliteDatabase) else ())):
         scope = group_id if scope_group_id is None else scope_group_id
-        if scope:
-            parent = Groups.select().where(Groups.group_id == scope)
-            if not isinstance(database, SqliteDatabase):
-                parent = parent.for_update()
-            if parent.first() is None:
-                raise RoxywiValidationError('Group does not exist')
-        if profile_id is not None:
-            query = ConnectionProfile.select().where(
-                (ConnectionProfile.id == profile_id) & _visible(group_id))
-            if not isinstance(database, SqliteDatabase):
-                query = query.for_update()
-            if query.first() is None:
-                raise RoxywiResourceNotFound('Connection profile not found in this group')
-        yield
+        if scope and store.lock_group(scope) is None:
+            raise RoxywiValidationError('Group does not exist')
+        yield get(profile_id, group_id, lock=True) if profile_id is not None else None
 
 
 def save(data, *, group_id, role, actor_id, profile_id=None):
     body = parse_input(data)
     _may_manage(body.group_id, group_id, role)
-    if body.group_id and not Groups.select().where(Groups.group_id == body.group_id).exists():
-        raise RoxywiValidationError('Group does not exist')
     settings = body.model_dump(exclude={'name', 'group_id', 'enabled', 'revision', 'secrets', 'clear_secrets'})
     try:
-        with _write(profile_id, group_id, scope_group_id=body.group_id):
+        with _write(profile_id, group_id, scope_group_id=body.group_id) as old:
             if profile_id is not None:
-                old = get(profile_id, group_id)
                 _may_manage(old.group_id, group_id, role)
                 if body.group_id != old.group_id:
                     raise RoxywiValidationError('Create a new profile to change its group')
@@ -89,24 +69,21 @@ def save(data, *, group_id, role, actor_id, profile_id=None):
                 require_credentials_for_identity_change(body, json.loads(old.settings), previous)
                 credentials = merge_credentials(body, previous)
                 encrypted = serialize_operation_payload(credentials)
-                changed = ConnectionProfile.update(
+                changed = store.update(old,
                     name=body.name, enabled=body.enabled, settings=json.dumps(settings),
-                    credentials_encrypted=encrypted, revision=old.revision + 1, updated_at=utc_now(),
-                ).where((ConnectionProfile.id == old.id) & (ConnectionProfile.revision == old.revision)).execute()
+                    credentials_encrypted=encrypted, updated_at=utc_now(),
+                )
                 if changed != 1:
                     raise RoxywiConflictError('The profile changed; reload before saving')
-                profile = ConnectionProfile.get_by_id(old.id)
+                profile = get(old.id, group_id, lock=True)
             else:
                 credentials = merge_credentials(body, {})
-                profile = ConnectionProfile.create(
+                profile = store.create(
                     group_id=body.group_id, scope_group=body.group_id or None, name=body.name, enabled=body.enabled,
                     settings=json.dumps(settings), credentials_encrypted=serialize_operation_payload(credentials),
                     created_by=actor_id,
                 )
-            ConnectionProfileRevision.create(
-                profile_id=profile.id, revision=profile.revision, settings=profile.settings,
-                credentials_encrypted=profile.credentials_encrypted, changed_by=actor_id,
-            )
+            store.record_revision(profile, actor_id)
     except IntegrityError:
         raise RoxywiConflictError('A connection profile with this name already exists') from None
     logger.info('Connection profile saved', user_id=actor_id, group_id=profile.group_id,
@@ -115,14 +92,15 @@ def save(data, *, group_id, role, actor_id, profile_id=None):
 
 
 def resolve(profile_id, group_id, *, revision=None):
-    profile = get(profile_id, group_id)
+    return _resolved(get(profile_id, group_id), revision)
+
+
+def _resolved(profile, revision=None):
     if not profile.enabled:
         raise RoxywiConflictError('Connection profile is disabled')
     row = profile
     if revision is not None:
-        row = ConnectionProfileRevision.get_or_none(
-            (ConnectionProfileRevision.profile_id == profile.id) &
-            (ConnectionProfileRevision.revision == revision))
+        row = store.revision(profile.id, revision)
         if row is None:
             raise RoxywiResourceNotFound('Connection profile revision not found')
     return ResolvedConnection(profile.id, row.revision, json.loads(row.settings),
@@ -130,16 +108,13 @@ def resolve(profile_id, group_id, *, revision=None):
 
 
 def delete(profile_id, *, group_id, role, actor_id, revision):
-    with _write(profile_id, group_id):
-        profile = get(profile_id, group_id)
+    with _write(profile_id, group_id) as profile:
         _may_manage(profile.group_id, group_id, role)
-        if ConnectionProfileUse.select().where(ConnectionProfileUse.profile_id == profile.id).exists():
+        if store.in_use(profile.id):
             raise RoxywiConflictError('This profile is in use; disable it instead')
-        changed = ConnectionProfile.delete().where(
-            (ConnectionProfile.id == profile.id) & (ConnectionProfile.revision == revision)).execute()
+        changed = store.delete(profile.id, revision)
         if changed != 1:
             raise RoxywiConflictError('The profile changed; reload before deleting')
-        ConnectionProfileRevision.delete().where(ConnectionProfileRevision.profile_id == profile.id).execute()
     logger.info('Connection profile deleted', user_id=actor_id, group_id=profile.group_id, profile_id=profile.id)
 
 
@@ -154,14 +129,9 @@ def _consumer_key(group_id, consumer, consumer_id):
 def bind_use(profile_id, group_id, *, consumer, consumer_id):
     """Consumers register their reference in the transaction creating that use."""
     key = _consumer_key(group_id, consumer, consumer_id)
-    with _write(profile_id, group_id):
-        connection = resolve(profile_id, group_id)
-        existing = ConnectionProfileUse.get_or_none(**key)
-        if existing:
-            existing.profile_id = profile_id
-            existing.save()
-        else:
-            ConnectionProfileUse.create(profile_id=profile_id, **key)
+    with _write(profile_id, group_id) as profile:
+        connection = _resolved(profile)
+        store.bind(profile_id, **key)
         return connection
 
 
@@ -170,8 +140,4 @@ def unbind_use(profile_id, group_id, *, consumer, consumer_id):
     key = _consumer_key(group_id, consumer, consumer_id)
     # A conditional DELETE joins the caller's transaction. No resolve() here:
     # the target may already be disabled, deleted or replaced on a retry.
-    return bool(ConnectionProfileUse.delete().where(
-        (ConnectionProfileUse.profile_id == profile_id) &
-        (ConnectionProfileUse.group_id == key['group_id']) &
-        (ConnectionProfileUse.consumer == key['consumer']) &
-        (ConnectionProfileUse.consumer_id == key['consumer_id'])).execute())
+    return store.unbind(profile_id, **key)
