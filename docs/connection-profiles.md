@@ -142,3 +142,12 @@ database. The application initializes the schema at test startup.
 ```sh
 ROXYWI_DATABASE_ENGINE=mysql python -m pytest tests/integration/test_connection_profile_storage.py -q
 ```
+
+## Localized feedback
+
+Use the stable JSON `code` for profile errors and checks. For example, a
+conflicting edit returns HTTP 409 with `stale_revision`. Checks return
+`check_connected`, `check_unverified`, `check_accepted`, `check_rejected` or
+`check_failed`. HTTPS responses also include the numeric `http_status`.
+Legacy `status`, `error` and `detail` fields remain available. The UI looks up
+the code in the active locale and uses a translated fallback for unknown codes.
