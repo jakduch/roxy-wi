@@ -32,9 +32,11 @@ are never returned to the browser; empty fields preserve saved values and Clear
 removes them. Take the normal protected database/key backup before key rotation.
 No container engine socket or host-wide privileges are needed.
 
-This PR works independently of shared connection profiles. When that feature is
-also installed, a receiver can select a group-visible profile. Saving pins its
-current revision; re-save the receiver to adopt a later profile revision.
+Use a group-visible profile or keep inline settings. For a profile send both
+`profile_id` and `profile_revision` from the reviewed selection. A stale selection
+returns 409. Shared credentials are resolved from that exact revision at
+delivery time. The audit table retains configuration flags only. System-wide
+receivers use shared profiles and record references under the system group.
 Deactivating a profile blocks its pinned deliveries. Referenced profiles cannot
 be deleted until pinned work and retained receiver revisions have been pruned.
 Switching a shared profile to inline settings never copies its hidden credentials

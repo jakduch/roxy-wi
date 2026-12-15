@@ -1513,7 +1513,7 @@ class AuditEvent(BaseModel):
 
 
 class AuditDestination(BaseModel):
-    id = AutoField()
+    id = AutoField() if mysql_enable == '1' else AutoIncrementField()
     group_id = IntegerField(index=True)
     scope_group = ForeignKeyField(Groups, field=Groups.group_id, column_name='scope_group_id',
                                   null=True, on_delete='RESTRICT', lazy_load=False)
@@ -1536,7 +1536,7 @@ class AuditDestinationRevision(BaseModel):
     destination_id = IntegerField(index=True)
     revision = IntegerField()
     settings = TextField()
-    credentials_encrypted = TextField()
+    credentials_encrypted = LargeTextField()
     profile_id = IntegerField(null=True)
     profile_revision = IntegerField(null=True)
     created_at = DateTimeField(default=utc_now)

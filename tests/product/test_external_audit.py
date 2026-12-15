@@ -261,7 +261,8 @@ def test_rotation_preserves_all_pinned_receiver_revisions(product, monkeypatch):
     assert rotate_credentials() == 0
 
 
-def test_shared_adapter_is_optional_and_does_not_accept_uninstalled_profile_ids(product_client, product):
+def test_shared_adapter_is_optional_and_does_not_accept_uninstalled_profile_ids(product_client, product, monkeypatch):
+    monkeypatch.setattr(destinations, 'shared_profiles', lambda: None)
     assert destinations.shared_profiles() is None
     data = body(profile_id=1)
     data.pop('connection')
@@ -517,8 +518,8 @@ def test_optional_shared_profile_pins_credentials_and_cannot_copy_them_to_inline
         revision = revision or state['revision']
         return ResolvedConnection(7, revision, settings, {'token': 'PinnedSharedSecret' if revision == 1 else 'ChangedSharedSecret'})
     monkeypatch.setattr(destinations, 'shared_profiles', lambda: SimpleNamespace(
-        resolve=resolve, bind_use=lambda *args, **kwargs: uses.append((args, kwargs))))
-    data = body(profile_id=7)
+        resolve=resolve, bind_use=lambda *args, **kwargs: uses.append((args, kwargs)) or resolve(*args)))
+    data = body(profile_id=7, profile_revision=1)
     data.pop('connection')
     created = product_client.post(URL, json=data)
     assert created.status_code == 201, created.text
@@ -650,23 +651,13 @@ def test_receiver_deletion_event_targets_only_other_receivers_and_preserves_hist
 
 
 def test_receiver_delete_releases_only_own_optional_profile_uses_transactionally(product_client, product, monkeypatch):
-    from peewee import Model, IntegerField, CharField
-    class ProfileUse(Model):
-        profile_id = IntegerField()
-        consumer = CharField()
-        consumer_id = CharField()
-        class Meta:
-            database = product.db
-            table_name = 'review_profile_uses'
-    product.db.create_tables([ProfileUse])
-    monkeypatch.setattr(m, 'ConnectionProfileUse', ProfileUse, raising=False)
-    monkeypatch.setattr(destinations, 'shared_profiles', lambda: SimpleNamespace())
+    ProfileUse = m.ConnectionProfileUse
     saved = receiver(product, enabled=False)
     revision = destinations.revision(m.AuditDestination.get_by_id(saved['id']))
     m.AuditDestinationRevision.update(profile_id=7, profile_revision=1).where(m.AuditDestinationRevision.id == revision.id).execute()
     consumer_id = f'{saved["id"]}:1'
-    ProfileUse.create(profile_id=7, consumer='audit', consumer_id=consumer_id)
-    ProfileUse.create(profile_id=7, consumer='other', consumer_id=consumer_id)
+    ProfileUse.create(group_id=1, profile_id=7, consumer='audit', consumer_id=consumer_id)
+    ProfileUse.create(group_id=1, profile_id=7, consumer='other', consumer_id=consumer_id)
     monkeypatch.setenv('ROXYWI_AUDIT_MAX_EVENTS', '100')
     m.AuditState.update(records=200).execute()
     assert product_client.delete(f'{URL}/{saved["id"]}', json={'revision': 1}).status_code == 503
@@ -704,3 +695,42 @@ def test_blocked_group_delete_preserves_oidc_mapping_membership_and_settings(pro
     assert not m.OidcGroupMapping.select().where(m.OidcGroupMapping.group_id == group.group_id).exists()
     assert not m.UserGroups.select().where(m.UserGroups.user_group_id == group.group_id).exists()
     assert not m.Setting.select().where(m.Setting.group_id == group.group_id).exists()
+
+
+
+@pytest.mark.parametrize('scope', [0, 1])
+@pytest.mark.parametrize('transport', ['https', 'tcp_tls', 'tcp', 'udp'])
+def test_profile_delivery_no_secret_copy_and_atomic_detach(product_client, product, scope, transport):
+    from app.modules.integrations import connection_profiles as profiles
+    from app.modules.operations.queue import deserialize_operation_payload
+    actor = dict(group_id=1, role=1, actor_id=product.admin.user_id)
+    settings = body()['connection'] if transport == 'https' else dict(transport=transport, host='collector.test')
+    data = dict(name='Receiver', group_id=scope, **settings)
+    key = profiles.save(data, **actor)['id']
+    payload = body(group_id=scope, enabled=False, profile_id=key, profile_revision=1)
+    del payload['connection']
+    assert product_client.post(URL, json=dict(payload, profile_revision=2)).status_code == 409
+    created = product_client.post(URL, json=payload)
+    assert created.status_code == 201, created.text
+    receiver_id = created.json['id']
+    row = destinations.revision(m.AuditDestination.get_by_id(receiver_id))
+    stored = deserialize_operation_payload(row.credentials_encrypted)
+    assert 'SyntheticPrivateToken' not in repr(stored)
+    assert m.ConnectionProfileUse.get().group_id == 1
+    updated = dict(data, revision=1, name='Changed')
+    if transport == 'https':
+        updated['secrets'] = dict(token='rotated')
+    else:
+        updated['host'] = 'another.test'
+    profiles.save(updated, profile_id=key, **actor)
+    resolved = destinations.resolve_revision(row)
+    assert resolved.revision == 1
+    if transport == 'https':
+        assert resolved.credentials['token'] == 'SyntheticPrivateToken!'
+    else:
+        assert resolved.settings['host'] == 'collector.test'
+    profiles.save(dict(updated, revision=2, enabled=False), profile_id=key, **actor)
+    with pytest.raises(RoxywiConflictError):
+        destinations.resolve_revision(row)
+    assert product_client.delete(f'{URL}/{receiver_id}', json={'revision': 1}).status_code == 200
+    assert not m.ConnectionProfileUse.select().exists()

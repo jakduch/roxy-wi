@@ -58,7 +58,7 @@ def list_destinations(group_id, role):
 
 def _input(data, group_id, role):
     if not isinstance(data, dict) or set(data)-{
-        'name', 'group_id', 'enabled', 'events', 'revision', 'connection', 'profile_id',
+        'name', 'group_id', 'enabled', 'events', 'revision', 'connection', 'profile_id', 'profile_revision',
     }:
         raise RoxywiValidationError('Invalid audit receiver')
     name = data.get('name')
@@ -101,10 +101,17 @@ def save(data, *, group_id, role, actor_id, destination_id=None):
                 if adapter is None:
                     raise RoxywiValidationError('Shared connection profiles are not installed')
                 resolved = adapter.resolve(profile_id, scope)
-                settings, credentials, profile_revision = resolved.settings, resolved.credentials, resolved.revision
+                profile_revision = data.get('profile_revision')
+                if type(profile_revision) is not int or profile_revision != resolved.revision:
+                    raise RoxywiConflictError('Review the current profile revision before saving')
+                if resolved.settings.get('purpose'):
+                    raise RoxywiValidationError('Select a generic audit transport')
+                settings = resolved.settings
+                # Preserve configured flags for the editor even when an administrator disables the profile.
+                credentials = {key: bool(value) for key, value in resolved.credentials.items()}
             else:
                 inline = data.get('connection')
-                if not isinstance(inline, dict):
+                if not isinstance(inline, dict) or inline.get('purpose') or data.get('profile_revision') is not None:
                     raise RoxywiValidationError('Receiver connection settings are required')
                 body = parse_input({**inline, 'name': name, 'group_id': scope})
                 settings = body.model_dump(exclude={
@@ -131,8 +138,10 @@ def save(data, *, group_id, role, actor_id, destination_id=None):
                 destination = AuditDestination.create(name=name, group_id=scope, enabled=active,
                     scope_group=scope if scope else None, events=json.dumps(filters), created_by=actor_id)
             if profile_id is not None:
-                shared_profiles().bind_use(profile_id, scope, consumer='audit',
-                                           consumer_id=f'{destination.id}:{destination.revision}')
+                bound = adapter.bind_use(profile_id, scope or 1, consumer='audit' if scope else 'audit_global',
+                                         consumer_id=f'{destination.id}:{destination.revision}')
+                if bound.revision != profile_revision:
+                    raise RoxywiConflictError('Profile changed before the receiver was saved')
             AuditDestinationRevision.create(
                 destination_id=destination.id, revision=destination.revision,
                 settings=json.dumps(settings), credentials_encrypted=serialize_operation_payload(credentials),
@@ -154,7 +163,12 @@ def resolve_revision(row):
             raise RoxywiConflictError('Shared connection profile adapter is unavailable')
         destination = AuditDestination.get_by_id(row.destination_id)
         # Recheck enabled state/visibility even for already pinned work.
-        adapter.resolve(row.profile_id, destination.group_id, revision=row.profile_revision)
+        if not row.profile_revision:
+            raise RoxywiConflictError('Missing pinned audit revision')
+        connection = adapter.resolve(row.profile_id, destination.group_id, revision=row.profile_revision)
+        if connection.settings.get('purpose') or connection.settings != json.loads(row.settings):
+            raise RoxywiConflictError('The audit transport no longer matches the approved revision')
+        return connection
     return ResolvedConnection(row.destination_id, row.revision, json.loads(row.settings),
                               deserialize_operation_payload(row.credentials_encrypted))
 
@@ -165,10 +179,10 @@ def _release_profile_uses(rows):
         return
     if shared_profiles() is None:
         raise RoxywiConflictError('Restore the shared profile adapter before deleting this receiver')
-    from app.modules.db.db_model import ConnectionProfileUse
-    consumers = [f'{row.destination_id}:{row.revision}' for row in shared]
-    ConnectionProfileUse.delete().where((ConnectionProfileUse.consumer == 'audit') &
-                                       ConnectionProfileUse.consumer_id.in_(consumers)).execute()
+    for row in shared:
+        scope = AuditDestination.get_by_id(row.destination_id).group_id
+        shared_profiles().unbind_use(row.profile_id, scope or 1, consumer='audit' if scope else 'audit_global',
+                                     consumer_id=f'{row.destination_id}:{row.revision}')
 
 
 def delete(destination_id, *, group_id, role, actor_id, expected_revision):
@@ -253,13 +267,7 @@ def prune_unused_revisions():
             destination = AuditDestination.get_or_none(AuditDestination.id == row.destination_id)
             if destination and destination.revision == row.revision:
                 continue
-            if row.profile_id is not None:
-                adapter = shared_profiles()
-                if adapter is not None:
-                    from app.modules.db.db_model import ConnectionProfileUse
-                    ConnectionProfileUse.delete().where(
-                        (ConnectionProfileUse.consumer == 'audit') &
-                        (ConnectionProfileUse.consumer_id == f'{row.destination_id}:{row.revision}')).execute()
+            _release_profile_uses([row])
             row.delete_instance()
 
 

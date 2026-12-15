@@ -26,7 +26,7 @@ def test_receiver_create_edit_and_safe_connection_check(logged_in, product_url, 
     page.get_by_role('button', name='New audit receiver', exact=True).click()
     form = page.locator('#audit-receiver-form')
     expect(form).to_be_visible()
-    expect(form.locator('#audit-profile-select')).not_to_be_visible()
+    expect(form.locator('#audit-profile-select')).to_be_visible()
     form.get_by_label('Name', exact=True).fill('Central security audit')
     choose(page, 'transport', 'https', 'HTTPS')
     form.get_by_label('HTTPS receiver URL', exact=True).fill('https://audit.example.test/events')
@@ -115,3 +115,32 @@ def test_disabled_receiver_delete_preserves_pending_work_then_allows_safe_cleanu
     expect(row).to_have_count(0)
     assert AuditDestination.select().count() == AuditDelivery.select().count() == 0
     assert AuditEvent.select().where(AuditEvent.event_type == 'audit.receiver.deleted').exists()
+
+
+
+def test_choose_pinned_syslog_profile(logged_in, product_url):
+    page = logged_in
+    page.goto(product_url + '/admin/connections')
+    page.locator('#connection-profile-new').click()
+    editor = page.locator('#connection-profile-form')
+    editor.locator('[name=name]').fill('Syslog')
+    editor.locator('[name=host]').fill('syslog.example.test')
+    with page.expect_response(lambda r: r.url.endswith('/connection-profiles') and r.request.method == 'POST') as saved:
+        editor.locator('[type=submit]').click()
+    assert saved.value.status == 201
+    ref = str(saved.value.json()['id']) + '/1'
+    page.goto(product_url + '/admin/audit')
+    page.locator('#audit-receiver-new').click()
+    form = page.locator('#audit-receiver-form')
+    form.locator('[name=name]').fill('Shared syslog')
+    expect(form.locator(f'option[value="{ref}"]')).to_have_count(1)
+    choose(page, 'profile_id', ref, 'Syslog (r1)')
+    expect(form.locator('[name=host]')).to_be_hidden()
+    expect(form.locator('fieldset')).to_be_hidden()
+    if os.environ.get('ROXYWI_CAPTURE_NATIVE'):
+        page.wait_for_timeout(1200)
+        form.screenshot(path=str(Path(os.environ['ROXYWI_CAPTURE_NATIVE']) / 'pinned-audit.png'))
+    with page.expect_response(lambda r: r.url.endswith('/audit-receivers') and r.request.method == 'POST') as sent:
+        form.locator('[type=submit]').click()
+    assert sent.value.status == 201
+    assert sent.value.json()['profile_revision'] == 1
