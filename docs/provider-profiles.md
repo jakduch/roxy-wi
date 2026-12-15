@@ -22,3 +22,16 @@ are derived from the session. Secrets are never returned by this endpoint.
 The migration adds a nullable pinned revision to the reference table. Upgrade
 all web, worker and scheduler processes before enabling assignments. Detach
 before rolling back the adapters.
+
+
+## Choosing adapters
+
+Each consumer can be merged on its own once the shared profile foundation is
+present. Install only the adapters in use. The provider selector discovers the
+installed modules, and each server adapter registers its own ownership and
+statistics capabilities. A server with a live binding cannot be moved to
+another group. Deleting a server releases its bindings in the same transaction.
+
+The external audit adapter also needs the audit export service. No other
+consumer is required for it. If an adapter has already been enabled, detach
+its profiles before removing its code.

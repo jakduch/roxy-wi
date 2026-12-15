@@ -77,7 +77,7 @@ def alert_routing(
 			('Mattermost', mm_send_mess, setting.mm_id, (server_ip, service_id, alert_type)),
 		):
 			_attempt_delivery(errors, name, sender, mes, level, *args,
-							  channel_id=channel_id, raise_on_error=raise_on_error)
+							  channel_id=channel_id, expected_group=group_id, raise_on_error=raise_on_error)
 		if setting.email:
 			_attempt_delivery(errors, 'Email', send_email_to_server_group,
 							  subject, mes, level, group_id, raise_on_error=raise_on_error)
@@ -91,7 +91,7 @@ def portscanner_alert_routing(
 	errors = []
 	_attempt_delivery(errors, 'Socket', publish_socket_notification, group_id, f'{level}: {mes}')
 	for sender, name in ((telegram_send_mess, 'Telegram'), (slack_send_mess, 'Slack')):
-		_attempt_delivery(errors, name, sender, mes, level, ip=server_ip, raise_on_error=raise_on_error)
+		_attempt_delivery(errors, name, sender, mes, level, ip=server_ip, expected_group=group_id, raise_on_error=raise_on_error)
 	_finish_delivery(errors, raise_on_error)
 
 

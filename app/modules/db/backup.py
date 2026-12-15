@@ -1,6 +1,6 @@
 from app.modules.db.db_model import Backup, S3Backup, GitSetting, Server
 from app.modules.db.common import out_error
-from app.modules.roxywi.exception import RoxywiResourceNotFound
+from app.modules.roxywi.exception import RoxywiResourceNotFound, RoxywiConflictError
 
 models = {
 		'fs': Backup,
@@ -37,7 +37,17 @@ def insert_s3_backup_job(**kwargs):
 def update_backup_job(backup_id: int, model: str, **kwargs):
 	model = models[model]
 	try:
+		from app.modules.db.connection_profiles import binding
+		original = model.get_by_id(backup_id)
+		kind = {Backup: 'sftp', S3Backup: 's3', GitSetting: 'git'}[model]
+		server_id = original.server_id_id if kind == 'git' else original.server_id
+		if str(kwargs.get('server_id', server_id)) != str(server_id):
+			server = Server.get_or_none(Server.server_id == server_id)
+			if server and binding(int(server.group_id), 'native_' + kind, backup_id):
+				raise RoxywiConflictError('Detach the connection profile before moving a backup')
 		model.update(**kwargs).where(model.id == backup_id).execute()
+	except RoxywiConflictError:
+		raise
 	except model.DoesNotExist:
 		raise RoxywiResourceNotFound
 	except Exception as e:
@@ -45,9 +55,18 @@ def update_backup_job(backup_id: int, model: str, **kwargs):
 
 
 def delete_backup(backup_id: int, model: str) -> None:
+	from app.modules.integrations.provider_profiles import release
+	kind = 'sftp' if model == 'fs' else model
 	model = models[model]
 	try:
-		model.delete().where(model.id == backup_id).execute()
+		with model._meta.database.atomic():
+			row = model.get_or_none(model.id == backup_id)
+			if row:
+				server_id = row.server_id_id if kind == 'git' else row.server_id
+				server = Server.get_or_none(Server.server_id == server_id)
+				if server:
+					release(kind, int(server.group_id), row.id)
+				row.delete_instance()
 	except Exception as e:
 		out_error(e)
 

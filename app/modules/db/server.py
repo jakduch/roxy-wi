@@ -18,8 +18,13 @@ def add_server(**kwargs):
 @guarded_server
 def delete_server(server_id):
 	try:
-		server_for_delete = Server.delete().where(Server.server_id == server_id)
-		deleted = server_for_delete.execute()
+		from app.modules.integrations.providers._servers import release_profiles
+		with Server._meta.database.atomic():
+			row = Server.get_or_none(Server.server_id == server_id)
+			if not row:
+				return False
+			release_profiles(row)
+			deleted = row.delete_instance()
 	except Exception as e:
 		out_error(e)
 	else:
@@ -30,6 +35,10 @@ def delete_server(server_id):
 def update_server(hostname, ip, group, type_ip, enable, master, server_id, cred, port, desc, firewall, protected,
                   ssh_host_key=...):
 	try:
+		from app.modules.integrations.providers._servers import has_profiles
+		row = Server.get_by_id(server_id)
+		if str(group) != str(row.group_id) and has_profiles(row):
+			raise ValueError('Detach server profiles before moving a server')
 		key_update = {} if ssh_host_key is ... else {'ssh_host_key': ssh_host_key}
 		server_update = Server.update(
 			hostname=hostname, ip=ip, group_id=group, type_ip=type_ip, enabled=enable, master=master, cred_id=cred,

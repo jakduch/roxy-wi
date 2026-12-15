@@ -55,7 +55,9 @@ def insert_new_receiver(receiver: str, token: str, channel: str, group: str):
 def update_receiver(receiver: str, token: str, channel: str, group: str, channel_id: int) -> None:
 	model = models[receiver]
 	try:
-		model.update(token=token, chanel_name=channel, group_id=group).where(model.id == channel_id).execute()
+		row = get_receiver_with_group(receiver, channel_id, group)
+		model.update(token=token, chanel_name=channel).where(
+			(model.id == row.id) & (model.group_id == group)).execute()
 	except model.DoesNotExist:
 		raise RoxywiResourceNotFound
 	except Exception as e:
@@ -65,7 +67,12 @@ def update_receiver(receiver: str, token: str, channel: str, group: str, channel
 def delete_receiver(receiver: str, channel_id: int) -> None:
 	model = models[receiver]
 	try:
-		model.delete().where(model.id == channel_id).execute()
+		from app.modules.integrations.provider_profiles import release
+		with model._meta.database.atomic():
+			row = model.get_or_none(model.id == channel_id)
+			if row:
+				release(receiver, row.group_id, row.id)
+				row.delete_instance()
 	except model.DoesNotExist:
 		raise RoxywiResourceNotFound
 	except Exception as e:
