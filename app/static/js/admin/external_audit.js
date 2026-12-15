@@ -33,8 +33,31 @@
             if ($(node).data('ui-checkboxradio')) $(node).checkboxradio('refresh');
         });
     }
+    function updateMode() {
+        const bound = Boolean(form.elements.profile_id.value);
+        for (const key of fields.slice(2)) {
+            form.elements[key].closest('label').hidden = bound;
+            form.elements[key].disabled = bound;
+        }
+        form.querySelector('fieldset').hidden = bound;
+        form.querySelector('fieldset').disabled = bound;
+        refreshWidgets();
+    }
+    $(form.elements.profile_id).on('change selectmenuchange', updateMode);
+    function chooseRevision(value) {
+        const select = form.elements.profile_id;
+        if (value && ![...select.options].some(o => o.value === value)) {
+            const stale = new Option(t.profile + ' #' + value + ' · ' + t.failed, value);
+            stale.disabled = true;
+            select.add(stale);
+        }
+        select.value = value;
+        updateMode();
+    }
     function reset() {
         form.reset();
+        form.elements.profile_id.value = '';
+        updateMode();
         form.elements.id.value = '';
         form.elements.revision.value = '';
         form.elements.group_id.disabled = false;
@@ -55,7 +78,8 @@
             form.elements.group_id.value = profile.group_id;
             form.elements.group_id.disabled = true;
             form.elements.events.value = profile.events.join(', ');
-            form.elements.profile_id.value = profile.profile_id || '';
+            const ref = profile.profile_id ? profile.profile_id + '/' + profile.profile_revision : '';
+            chooseRevision(ref);
             form.elements.enabled.checked = profile.enabled;
             secretFields.forEach(key => {
                 form.querySelector(`[data-configured="${key}"]`).textContent = profile.configured[key] ? t.configured : '';
@@ -90,11 +114,11 @@
         form.elements.profile_id.replaceChildren(new Option(t.inline, ''));
         if (data.profiles_available) {
             const shared = await request('GET', '/admin/connection-profiles');
-            for (const item of shared.profiles.filter(item => item.enabled)) {
-                form.elements.profile_id.add(new Option(item.name + ' (r' + item.revision + ')', item.id));
+            for (const item of shared.profiles.filter(item => item.enabled && !item.settings.purpose)) {
+                form.elements.profile_id.add(new Option(item.name + ' (r' + item.revision + ')', item.id + '/' + item.revision));
             }
         }
-        form.elements.profile_id.value = selectedProfile;
+        chooseRevision(selectedProfile);
         refreshWidgets();
         for (const profile of data.receivers) {
             const row = document.createElement('tr');
@@ -140,7 +164,9 @@
         const payload = {name: data.name, group_id: data.group_id, enabled: data.enabled,
             events: form.elements.events.value.split(',').map(value => value.trim()).filter(Boolean)};
         if (id) payload.revision = data.revision;
-        if (form.elements.profile_id.value) payload.profile_id = Number(form.elements.profile_id.value);
+        if (form.elements.profile_id.value) {
+            [payload.profile_id, payload.profile_revision] = form.elements.profile_id.value.split('/').map(Number);
+        }
         else {
             delete data.name; delete data.group_id; delete data.enabled; delete data.revision;
             payload.connection = data;
