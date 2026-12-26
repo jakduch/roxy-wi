@@ -2,7 +2,7 @@ from contextlib import nullcontext
 from typing import Literal, Union
 
 import distro
-from flask import render_template, request, g, jsonify
+from flask import abort, render_template, request, g, jsonify
 from flask_jwt_extended import jwt_required
 from flask_pydantic import validate
 from peewee import SqliteDatabase
@@ -264,13 +264,19 @@ def ssl_service(service):
 
 
 @bp.route('/cpu-ram-metrics/<server_ip>/<server_id>/<name>/<service>')
+@check_services
 @get_user_params()
 @validate()
 def cpu_ram_metrics(server_ip: Union[IPvAnyAddress, DomainName], server_id: int, name: str, service: str):
+    if not roxywi_common.check_user_group_for_flask():
+        abort(403)
+    server = roxywi_common.require_server_access(str(server_ip))
+    if server.server_id != server_id or int(server.group_id) != int(g.user_params['group_id']):
+        abort(403, 'Server does not belong to the active group')
     if service == 'haproxy':
         try:
             output = execute_runtime_command(
-                str(server_ip),
+                server.ip,
                 int(sql.get_setting('haproxy_sock_port')),
                 'show info',
                 timeout=1,
@@ -285,7 +291,7 @@ def cpu_ram_metrics(server_ip: Union[IPvAnyAddress, DomainName], server_id: int,
     else:
         return_out = ''
 
-    servers = [[name, str(server_ip), return_out]]
+    servers = [[server.hostname, server.ip, return_out]]
     kwargs = {
         'service_status': sorted(servers, key=common.get_key),
         'id': server_id,
