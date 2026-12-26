@@ -17,6 +17,7 @@ from botocore.exceptions import ClientError
 from werkzeug.utils import secure_filename
 
 from app.modules.db.db_model import Server
+from app.modules.config.file_names import server_config_prefix
 from app.modules.roxy_wi_tools import GetConfigVar
 from app.modules.server.ssh import return_ssh_keys_path
 from app.modules.server.ssh_connection import SshConnection
@@ -27,14 +28,14 @@ DIRECTORIES = {'haproxy': 'hap_config', 'keepalived': 'kp_config',
 
 
 def owns_file(name, address, addresses=()):
-    prefixes = {address + '-', secure_filename(address) + '-'}
+    prefixes = {address + '-', secure_filename(address) + '-', server_config_prefix(address) + '-'}
     if not any(name.startswith(prefix) for prefix in prefixes):
         return False
     # DNS names may share a prefix, unlike a delimited IPv4 address.
     for other in addresses:
         if other == address:
             continue
-        for prefix in (other + '-', secure_filename(other) + '-'):
+        for prefix in (other + '-', secure_filename(other) + '-', server_config_prefix(other) + '-'):
             if any(prefix.startswith(ours) for ours in prefixes) and name.startswith(prefix):
                 return False
     return name.endswith(('.cfg', '.conf'))
