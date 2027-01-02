@@ -232,3 +232,10 @@ def test_cookie_and_headers_render_without_placeholders(render_section):
     assert 'cookie sid domain example.org insert nocache dynamic' in lines
     assert 'dynamic-cookie-key test' in lines
     assert 'timeout server 10s' in lines and 'retries 2' in lines
+
+
+@pytest.mark.parametrize('weight', [0, 42, 256])
+def test_persistent_weight_survives_section_regeneration(render_section, weight):
+    config = section_config('backend', backend_servers=[{'server': '192.0.2.12', 'port': 8080,
+                            'port_check': 8080, 'weight': weight}])
+    assert f'weight {weight}' in render_section(config)

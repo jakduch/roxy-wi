@@ -396,7 +396,8 @@ def test_haproxy_proxy_forms_keep_separate_data_and_file_targets(logged_in, prod
     assert previews[1]['ssl'] is None
 
 
-def test_reopen_haproxy_form_preserves_nested_options(logged_in, product_url, remote_config):
+@pytest.mark.parametrize('weight', [0, 42, 256])
+def test_reopen_haproxy_form_preserves_nested_options(logged_in, product_url, remote_config, weight):
     config = HaproxyConfigRequest(
         name='web', type='backend', balance='url_param userid', ssl={'cert': '', 'ssl_check_backend': False},
         health_check={'check': 'httpchk', 'path': '/health', 'domain': 'api.example.org'},
@@ -407,7 +408,7 @@ def test_reopen_haproxy_form_preserves_nested_options(logged_in, product_url, re
                 'dynamic': '', 'dynamic_key': '', 'nocache': 'nocache', 'postonly': ''},
         circuit_breaking={'observe': 'layer4', 'error_limit': 37, 'on_error': 'mark-down'},
         backend_servers=[{'name': 'one', 'server': '192.0.2.12', 'port': 8080, 'port_check': 80,
-                          'check_enabled': False, 'backup': True, 'send_proxy': True}],
+                          'check_enabled': False, 'backup': True, 'send_proxy': True, 'weight': weight}],
         option='timeout server 10s',
     )
     add_sql.insert_or_update_new_section(11, 'backend', 'web', config)

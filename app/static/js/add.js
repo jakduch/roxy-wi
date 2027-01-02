@@ -75,7 +75,7 @@ const HapSection = (() => {
         }
         if (key === 'backend_servers') {
             // Stats may override the section's checks and give the server a stable name.
-            $(row).data('identity', {name: item.name ?? null, check_enabled: item.check_enabled ?? null});
+            $(row).data('identity', {name: item.name ?? null, check_enabled: item.check_enabled ?? null, weight: item.weight ?? null});
             if (!item.port) {
                 const form = group.closest('form');
                 const port = value(group.querySelector('.proxy-row'), 'server_port') || form.dataset.serverPort || value(form, 'port');
