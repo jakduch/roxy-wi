@@ -117,7 +117,8 @@ def check_in_ldap(user: str, password: str) -> bool:
     ldap_search_field = sql.get_setting('ldap_search_field')
     ldap_user_attribute = sql.get_setting('ldap_user_attribute')
 
-    ldap_bind = ldap.initialize(roxywi_common.get_ldap_uri())
+    from app.modules.integrations.providers.ldap import connect
+    ldap_bind, root_user, root_password = connect(ldap, roxywi_common.get_ldap_uri(), root_user, root_password)
     try:
         ldap_bind.protocol_version = ldap.VERSION3
         ldap_bind.set_option(ldap.OPT_REFERRALS, 0)

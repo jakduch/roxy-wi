@@ -119,3 +119,27 @@ def test_ldaps_failure_does_not_retry_over_plain_ldap(client, directory, monkeyp
     assert client.get_cookie('access_token_cookie') is None
     directory.initialize.assert_called_once_with('ldaps://directory.example.test:1389/')
     directory.initialize.return_value.unbind.assert_called_once_with()
+
+
+def test_profile_transport_keeps_upstream_login_guards_and_directory_lookup(directory):
+    from tests.fixtures.provider_profiles import bind
+
+    directory.OPT_X_TLS_REQUIRE_CERT = 1
+    directory.OPT_X_TLS_DEMAND = 2
+    directory.OPT_X_TLS_NEWCTX = 3
+    directory.OPT_NETWORK_TIMEOUT = 4
+    bind('ldap', host='profile.example.test', username='cn=profile-reader,dc=example')
+    assert auth.check_in_ldap(LOGIN, '') is False
+    directory.initialize.assert_not_called()
+    assert auth.check_in_ldap(LOGIN, PASSWORD)
+    assert json.loads(user.get_ldap_email(LOGIN)) == [LOGIN, 'example.test']
+    assert directory.initialize.call_args_list == [call('ldaps://profile.example.test:636/')] * 2
+    connection = directory.initialize.return_value
+    assert connection.simple_bind_s.call_args_list == [
+        call('cn=profile-reader,dc=example', 'synthetic-secret'),
+        call(USER_DN, PASSWORD),
+        call('cn=profile-reader,dc=example', 'synthetic-secret'),
+    ]
+    assert connection.unbind.call_count == 2
+    assert connection.set_option.call_args_list.count(call(directory.OPT_X_TLS_REQUIRE_CERT,
+                                                           directory.OPT_X_TLS_DEMAND)) == 2

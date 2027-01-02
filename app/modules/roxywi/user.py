@@ -138,7 +138,8 @@ def get_ldap_email(username) -> str:
     ldap_user_attribute = sql.get_setting('ldap_user_attribute')
 
     try:
-        ldap_bind = ldap.initialize(roxywi_common.get_ldap_uri())
+        from app.modules.integrations.providers.ldap import connect
+        ldap_bind, user, password = connect(ldap, roxywi_common.get_ldap_uri(), user, password)
     except Exception as e:
         raise Exception(f'Cannot initialize connect to LDAP: {e}')
 
